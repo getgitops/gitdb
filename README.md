@@ -89,6 +89,15 @@ superen el limite, sin perder caracteres Unicode.
 las siguientes lecturas; CRUD, relaciones, agregaciones y auditoria conservan su API.
 Los fragmentos no se deben editar individualmente.
 
+#### Formato de fichero y cache
+
+Desde 0.12.0 cada tabla se guarda como un array JSON con **una fila por linea**
+(`[\n{...},\n{...}\n]\n`), de modo que los diffs de git muestran una linea por fila
+cambiada. Los ficheros con el formato antiguo (indentado) se leen sin migracion y se
+reescriben al escribir la tabla. Las filas parseadas se cachean en memoria (invalidadas por
+la firma del fichero) y `select` solo copia las filas del resultado, asi que las filas
+devueltas se pueden mutar sin afectar a lecturas posteriores.
+
 Al inicializar, `await db.ready()` espera la migracion automatica de las tablas
 grandes existentes. Los cambios se registran con el motivo `migrate:chunks` y se
 sincronizan con la politica habitual del repositorio. Al reducir una tabla por

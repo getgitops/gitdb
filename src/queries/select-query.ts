@@ -169,6 +169,10 @@ export class SelectQuery implements PromiseLike<SelectExecutionResult> {
 
     rows = this.applySelectFields(rows);
 
+    // `loadEntityRows` hands out rows shared with the read cache: only the (already filtered and
+    // limited) result is cloned, so the cost is proportional to the result, not to the table
+    rows = structuredClone(rows);
+
     return {
       entity: this.state.from.name,
       rows,

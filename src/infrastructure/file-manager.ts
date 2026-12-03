@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { EntityOptions } from '../core/schema.ts';
@@ -20,6 +20,15 @@ export function isChunkManifest(value: unknown): value is ChunkManifest {
     typeof manifest.directory === 'string' && /^[^/\\]+\.chunks-[0-9a-f-]{36}$/.test(manifest.directory) &&
     Array.isArray(manifest.chunks) && manifest.chunks.length > 0 &&
     manifest.chunks.every((chunk) => typeof chunk === 'string' && /^\d+\.part$/.test(chunk));
+}
+
+/**
+ * Serializes rows as a JSON array with one row per line, so git diffs show one line per changed row.
+ * Valid JSON: files written with the previous pretty-printed format are read exactly the same way.
+ */
+export function serializeEntityRows(rows: unknown[]): string {
+  if (rows.length === 0) return '[]\n';
+  return `[\n${rows.map((row) => JSON.stringify(row)).join(',\n')}\n]\n`;
 }
 
 export async function decodeEntityRows(
@@ -66,7 +75,20 @@ export class FileManager {
     return migrated;
   }
 
-  readEntityRows<T>(entityName: string): Promise<T[]> {
+  /**
+   * Rows of the table as an isolated copy: callers may mutate it freely.
+   * Costs a deep clone of the whole table; internal code uses {@link readEntityRowsShared} instead.
+   */
+  async readEntityRows<T>(entityName: string): Promise<T[]> {
+    return structuredClone(await this.readEntityRowsShared<T>(entityName));
+  }
+
+  /**
+   * Rows straight from the cache (parsed once per file signature). The returned array and its rows
+   * are shared: they MUST NOT be mutated. Queries only build new arrays/objects from them and clone
+   * the rows they hand back to the user.
+   */
+  readEntityRowsShared<T>(entityName: string): Promise<T[]> {
     return this.withEntityAccess(entityName, () => this.readRows<T>(entityName));
   }
 
@@ -77,15 +99,12 @@ export class FileManager {
     const signature = await this.fileSignature(filePath);
     const cached = this.cachedRows.get(entityName);
     if (cached?.signature === signature) {
-      return structuredClone(cached.rows) as T[];
+      return cached.rows as T[];
     }
     this.cachedRows.delete(entityName);
     const content = await readFile(filePath, 'utf8');
     const rows = await decodeEntityRows(content, (chunk) => readFile(path.join(this.basePath, chunk)));
-    if (isChunkManifest(JSON.parse(content))) {
-      this.cachedRows.set(entityName, { signature, rows });
-      return structuredClone(rows) as T[];
-    }
+    this.cachedRows.set(entityName, { signature, rows });
     return rows as T[];
   }
 
@@ -95,8 +114,9 @@ export class FileManager {
 
   private async writeRows<T>(entityName: string, rows: T[]): Promise<void> {
     const filePath = this.getEntityFilePath(entityName);
-    const content = Buffer.from(`${JSON.stringify(rows, null, 2)}\n`, 'utf8');
-    const previous: unknown = existsSync(filePath) ? JSON.parse(await readFile(filePath, 'utf8')) : null;
+    const content = Buffer.from(serializeEntityRows(rows), 'utf8');
+    // only peeks at the first bytes: the previous table is never parsed just to know if it was chunked
+    const previous = await this.readPreviousManifest(filePath);
     const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
     let directory: string | undefined;
     try {
@@ -115,14 +135,56 @@ export class FileManager {
         await writeFile(temporaryPath, content);
       }
       await rename(temporaryPath, filePath);
-      this.cachedRows.delete(entityName);
     } catch (error) {
       await rm(temporaryPath, { force: true });
       if (directory) await rm(path.join(this.basePath, directory), { recursive: true, force: true });
       throw error;
     }
-    if (isChunkManifest(previous)) {
+    await this.refreshCacheAfterWrite(entityName, filePath, rows);
+    if (previous) {
       await rm(path.join(this.basePath, previous.directory), { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * Keeps the cache warm after a write so the next read does not re-parse the file. Rows that are the
+   * same object as in the previous cache are reused; any other row (new or modified, possibly still
+   * referenced by the caller) is cloned so the cache never aliases objects the caller can mutate.
+   * Without a previous cache there is nothing to reuse, so it is just invalidated.
+   */
+  private async refreshCacheAfterWrite(entityName: string, filePath: string, rows: unknown[]): Promise<void> {
+    const previous = this.cachedRows.get(entityName);
+    this.cachedRows.delete(entityName);
+    if (!previous) return;
+    try {
+      const known = new Set<unknown>(previous.rows);
+      const next = rows.map((row) => (known.has(row) ? row : structuredClone(row)));
+      this.cachedRows.set(entityName, { signature: await this.fileSignature(filePath), rows: next });
+    } catch {
+      this.cachedRows.delete(entityName);
+    }
+  }
+
+  /** Returns the chunk manifest of the current table file, or null when it is a plain table / missing. */
+  private async readPreviousManifest(filePath: string): Promise<ChunkManifest | null> {
+    let handle;
+    try {
+      handle = await open(filePath, 'r');
+    } catch {
+      return null;
+    }
+    try {
+      const head = Buffer.alloc(64);
+      const { bytesRead } = await handle.read(head, 0, head.length, 0);
+      const first = head.subarray(0, bytesRead).toString('utf8').trimStart()[0];
+      // a table is an array `[`, a manifest an object `{`
+      if (first !== '{') return null;
+      const parsed: unknown = JSON.parse(await handle.readFile('utf8'));
+      return isChunkManifest(parsed) ? parsed : null;
+    } catch {
+      return null;
+    } finally {
+      await handle.close();
     }
   }
 

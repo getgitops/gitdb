@@ -1,6 +1,6 @@
 {
   "name": "@getgitops/gitdb",
-  "version": "0.11.6",
+  "version": "0.12.0",
   "description": "GitDB is a lightweight, fast, and simple Git-based database for Node.js. It allows you to store and retrieve data in a Git repository, making it easy to version control your data.",
   "license": "MIT",
   "author": "kettu",
@@ -34,6 +34,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "bench": "vite-node scripts/bench.ts",
     "demo": "npm run build && node --experimental-strip-types test-git-db.ts",
     "release": "npm run clean && npm run build && npm run typecheck && npm run test && npm publish",
     "prepublishOnly": "npm run clean && npm run build && npm run typecheck && npm run test"
