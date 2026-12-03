@@ -139,7 +139,7 @@ export class GitDB {
   select(fields?: SelectFieldsInput): SelectQuery {
     return new SelectQuery(async (entityName) => {
       await this.readyPromise;
-      return this.fileManager.readEntityRows(entityName);
+      return this.fileManager.readEntityRowsShared(entityName);
     }, {
       relationsRegistry: this.selectWithContext?.relationsRegistry,
       includeRelations: this.selectWithContext?.includeRelations,
@@ -190,7 +190,7 @@ export class GitDB {
     return new InsertQuery(entity, {
       loadEntityRows: async (entityName) => {
         await this.readyPromise;
-        return this.fileManager.readEntityRows(entityName);
+        return this.fileManager.readEntityRowsShared(entityName);
       },
       saveEntityRows: (entityName, rows) => this.fileManager.writeEntityRows(entityName, rows),
       queueCommit: (reason) => this.repository.queueBackgroundCommit(reason, this.actor),
@@ -202,7 +202,7 @@ export class GitDB {
     return new UpdateQuery(entity, {
       loadEntityRows: async (entityName) => {
         await this.readyPromise;
-        return this.fileManager.readEntityRows(entityName);
+        return this.fileManager.readEntityRowsShared(entityName);
       },
       saveEntityRows: (entityName, rows) => this.fileManager.writeEntityRows(entityName, rows),
       queueCommit: (reason) => this.repository.queueBackgroundCommit(reason, this.actor),
@@ -214,7 +214,7 @@ export class GitDB {
     return new DeleteQuery(entity, {
       loadEntityRows: async (entityName) => {
         await this.readyPromise;
-        return this.fileManager.readEntityRows(entityName);
+        return this.fileManager.readEntityRowsShared(entityName);
       },
       saveEntityRows: (entityName, rows) => this.fileManager.writeEntityRows(entityName, rows),
       queueCommit: (reason) => this.repository.queueBackgroundCommit(reason, this.actor),
@@ -223,7 +223,7 @@ export class GitDB {
 
   private async loadRowsForAggregate(entity: EntityDefinition, where?: AggregateWhereInput): Promise<EntityRow[]> {
     await this.readyPromise;
-    const rows = await this.fileManager.readEntityRows<EntityRow>(entity.name);
+    const rows = await this.fileManager.readEntityRowsShared<EntityRow>(entity.name);
     if (!where) {
       return rows;
     }

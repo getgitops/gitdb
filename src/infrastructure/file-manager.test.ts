@@ -2,7 +2,7 @@ import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEFAULT_CHUNK_SIZE_BYTES, FileManager, type ChunkManifest } from './file-manager.ts';
+import { DEFAULT_CHUNK_SIZE_BYTES, FileManager, serializeEntityRows, type ChunkManifest } from './file-manager.ts';
 
 describe('FileManager chunk storage', () => {
   let basePath: string;
@@ -18,7 +18,7 @@ describe('FileManager chunk storage', () => {
   });
 
   it('keeps files at the threshold intact and chunks files above it by default', async () => {
-    const overhead = Buffer.byteLength(`${JSON.stringify([''], null, 2)}\n`);
+    const overhead = Buffer.byteLength(serializeEntityRows(['']));
     const rows = ['a'.repeat(DEFAULT_CHUNK_SIZE_BYTES - overhead)];
     await manager.writeEntityRows('items', rows);
     expect((await stat(path.join(basePath, 'items.json'))).size).toBe(DEFAULT_CHUNK_SIZE_BYTES);

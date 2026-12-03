@@ -86,13 +86,13 @@ export class DeleteQuery implements PromiseLike<DeleteExecutionResult> {
 
   private pickReturningFields(row: EntityRow): EntityRow {
     if (!this.returningFields || !this.returningFields.length) {
-      return { ...row };
+      return structuredClone(row);
     }
 
     const result: EntityRow = {};
     for (const field of this.returningFields) {
       if (Object.prototype.hasOwnProperty.call(row, field)) {
-        result[field] = row[field];
+        result[field] = structuredClone(row[field]);
       }
     }
 

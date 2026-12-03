@@ -41,6 +41,8 @@ export class GitRepository {
   private intervalTimer: NodeJS.Timeout | null = null;
   private syncTimer: NodeJS.Timeout | null = null;
   private commitQueue: Promise<void> = Promise.resolve();
+  /** Commit already queued behind the running operation that has not started yet: later requests join it. */
+  private queuedCommit: Promise<void> | null = null;
 
   constructor(options: ResolvedGitDbOptions) {
     this.repositoryUrl = options.repositoryUrl;
@@ -95,12 +97,18 @@ export class GitRepository {
         )}\n`,
         'utf8',
       );
+      this.hasPendingCommit = true;
       this.logger.info('[gitdb] manifest written');
     }
 
     await beforeTimers?.();
 
     this.intervalTimer = setInterval(() => {
+      // nothing written since the last commit: do not even spawn git
+      if (!this.hasPendingCommit && this.pendingReasons.size === 0) {
+        this.logger.debug('[gitdb] auto-interval skipped, no writes since last commit');
+        return;
+      }
       void this.commitNow('auto-interval').catch(() => {
         // Background auto-commits must not create unhandled rejections.
       });
@@ -135,34 +143,45 @@ export class GitRepository {
     }, this.immediateCommitDelayMs);
   }
 
-  async commitNow(reason = 'manual'): Promise<void> {
+  commitNow(reason = 'manual'): Promise<void> {
     this.pendingReasons.add(reason);
 
+    // a commit is already queued and has not started: it will pick up everything pending, so join it
+    // instead of queueing another one that would find nothing to commit
+    if (this.queuedCommit) {
+      return this.queuedCommit;
+    }
+
     const runCommit = async () => {
+      this.queuedCommit = null;
       const reasons = Array.from(this.pendingReasons);
       const actor = this.pendingActor;
       this.pendingReasons.clear();
       this.pendingActor = null;
 
-      this.logger.info('[gitdb] commit started');
-
-      await this.runGit(['add', '-A']);
-
-      const hasChanges = await this.hasStagedChanges();
-      if (!hasChanges) {
-        this.hasPendingCommit = false;
-        this.logger.info('[gitdb] commit skipped, no staged changes', { repoPath: this.repoPath, reasons });
-        return;
-      }
-
-      const message = `gitdb: ${reasons.join(', ') || 'update'} @ ${new Date().toISOString()}`;
-      const commitArgs = ['commit', '-m', message];
-      if (actor) {
-        commitArgs.push('--author', `${actor.name} <${actor.email}>`);
-      }
-      await this.runGit(commitArgs);
+      // writes arriving while git runs set the flag again and are covered by their own commit
       this.hasPendingCommit = false;
-      this.logger.info('[gitdb] commit completed');
+
+      try {
+        await this.runGit(['add', '-A']);
+        if (!(await this.hasStagedChanges())) {
+          this.logger.debug('[gitdb] commit skipped, no staged changes', { repoPath: this.repoPath, reasons });
+          return;
+        }
+
+        this.logger.info('[gitdb] commit started');
+        const message = `gitdb: ${reasons.join(', ') || 'update'} @ ${new Date().toISOString()}`;
+        const commitArgs = ['commit', '-m', message];
+        if (actor) {
+          commitArgs.push('--author', `${actor.name} <${actor.email}>`);
+        }
+        await this.runGit(commitArgs);
+        this.logger.info('[gitdb] commit completed');
+      } catch (error) {
+        // keep the work marked as pending so a later commit retries it
+        this.hasPendingCommit = true;
+        throw error;
+      }
 
       if (this.syncMode === 'immediate') {
         // run inline (not via sync()) to avoid re-entering the commitQueue we're already inside
@@ -170,9 +189,10 @@ export class GitRepository {
       }
     };
 
-    this.commitQueue = this.commitQueue.then(runCommit, runCommit);
+    this.queuedCommit = this.commitQueue.then(runCommit, runCommit);
+    this.commitQueue = this.queuedCommit;
 
-    return this.commitQueue;
+    return this.queuedCommit;
   }
 
   /** Pushes the local commits that are ahead of the remote branch. Never commits. */

@@ -226,9 +226,14 @@ export function diffEntityRows(before: unknown[] | null, after: unknown[] | null
       continue;
     }
 
-    if (JSON.stringify(beforeRow) !== JSON.stringify(row)) {
+    // same object reference: the row cannot have changed, no need to serialize it
+    if (beforeRow === row) continue;
+
+    // only candidate rows are serialized, and each side exactly once
+    const serializedBefore = JSON.stringify(beforeRow);
+    if (serializedBefore !== JSON.stringify(row)) {
       const changedFields = Object.keys({ ...beforeRow, ...row }).filter(
-        (field) => JSON.stringify(beforeRow[field]) !== JSON.stringify(row[field]),
+        (field) => beforeRow[field] !== row[field] && JSON.stringify(beforeRow[field]) !== JSON.stringify(row[field]),
       );
       changes.push({ type: 'modified', before: beforeRow, after: row, changedFields });
     }
